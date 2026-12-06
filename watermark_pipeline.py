@@ -8,6 +8,7 @@ from logits_processor import (
     compute_shannon_entropy,
     compute_spike_entropy,
 )
+from mgsw_watermark import MarginGuidedSelectiveWatermarkLogitsProcessor
 from watermark_detector import KirchenbauerWatermarkDetector
 
 
@@ -63,8 +64,10 @@ def compute_response_perplexity(
 
 class WatermarkPipeline:
     """
-    Krok 7 & 8: Zintegrowany potok łączący:
-    1. Generację tekstu ze znakiem wodnym (`KirchenbauerWatermarkLogitsProcessor`),
+    Krok 7, 8 & 11: Zintegrowany potok łączący:
+    1. Generację tekstu ze znakiem wodnym:
+       - podejście bazowe (`method="kirchenbauer"` -> `KirchenbauerWatermarkLogitsProcessor`),
+       - rozwiązanie autorskie (`method="mgsw"` -> `MarginGuidedSelectiveWatermarkLogitsProcessor`),
     2. Automatyczną detekcję statystyczną (`KirchenbauerWatermarkDetector`),
     3. Pomiar jakości językowej (`compute_response_perplexity`).
     """
@@ -78,7 +81,15 @@ class WatermarkPipeline:
         delta: float = 2.0,
         hash_key: int = 15485863,
         z_threshold: float = 4.0,
+        method: str = "kirchenbauer",
+        boost_delta: float = 3.0,
+        max_gap_threshold: float = 2.2,
+        free_green_margin: float = 2.2,
+        top_k_candidates: int = 32,
     ):
+        if method not in ("kirchenbauer", "mgsw"):
+            raise ValueError("Parametr method musi mieć wartość 'kirchenbauer' lub 'mgsw'.")
+
         self.model = model
         self.tokenizer = tokenizer
         self.device = device
@@ -86,12 +97,23 @@ class WatermarkPipeline:
         self.delta = delta
         self.hash_key = hash_key
         self.z_threshold = z_threshold
+        self.method = method
 
         self.processor = KirchenbauerWatermarkLogitsProcessor(
             vocab_size=len(tokenizer),
             gamma=gamma,
             delta=delta,
             hash_key=hash_key,
+            record_stats=True,
+        )
+        self.mgsw_processor = MarginGuidedSelectiveWatermarkLogitsProcessor(
+            vocab_size=len(tokenizer),
+            gamma=gamma,
+            hash_key=hash_key,
+            boost_delta=boost_delta,
+            max_gap_threshold=max_gap_threshold,
+            free_green_margin=free_green_margin,
+            top_k_candidates=top_k_candidates,
             record_stats=True,
         )
         self.detector = KirchenbauerWatermarkDetector(
@@ -106,6 +128,7 @@ class WatermarkPipeline:
         system_prompt: str,
         user_question: str,
         delta_override: Optional[float] = None,
+        method_override: Optional[str] = None,
         min_new_tokens: int = 100,
         max_new_tokens: int = 160,
         temperature: float = 0.7,
@@ -118,9 +141,20 @@ class WatermarkPipeline:
         Kompletny przebieg potoku dla pojedynczego pytania:
         Formatowanie promptu -> Generacja ze znakiem -> Detekcja z-score -> Ocena Perplexity (PPL).
         """
-        active_delta = self.delta if delta_override is None else delta_override
-        self.processor.delta = active_delta
-        self.processor.reset_history()
+        active_method = self.method if method_override is None else method_override
+        if active_method not in ("kirchenbauer", "mgsw"):
+            raise ValueError("Parametr method_override musi mieć wartość 'kirchenbauer' lub 'mgsw'.")
+
+        if active_method == "mgsw":
+            active_proc = self.mgsw_processor
+            active_delta = active_proc.boost_delta if delta_override is None else delta_override
+            active_proc.boost_delta = active_delta
+        else:
+            active_proc = self.processor
+            active_delta = self.delta if delta_override is None else delta_override
+            active_proc.delta = active_delta
+
+        active_proc.reset_history()
 
         if seed is not None:
             torch.manual_seed(seed)
@@ -146,7 +180,7 @@ class WatermarkPipeline:
                 temperature=temperature,
                 top_p=top_p,
                 repetition_penalty=repetition_penalty,
-                logits_processor=LogitsProcessorList([self.processor]),
+                logits_processor=LogitsProcessorList([active_proc]),
                 eos_token_id=self.tokenizer.eos_token_id,
                 pad_token_id=self.tokenizer.eos_token_id,
             )
@@ -155,9 +189,14 @@ class WatermarkPipeline:
         response_text = self.tokenizer.decode(gen_ids, skip_special_tokens=True).strip()
 
         detection = self.detector.detect_text(response_text)
-        entropy_summary = self.processor.get_summary_metrics()
+
+        if active_method == "mgsw":
+            summary = active_proc.get_mgsw_diagnostics()
+        else:
+            summary = active_proc.get_summary_metrics()
 
         result = {
+            "method": active_method,
             "gamma": self.gamma,
             "delta": active_delta,
             "response": response_text,
@@ -167,9 +206,20 @@ class WatermarkPipeline:
             "z_score": detection["z_score"],
             "p_value": detection["p_value"],
             "is_watermarked": detection["is_watermarked"],
-            "mean_shannon_entropy": entropy_summary["mean_shannon_entropy"],
-            "mean_spike_entropy": entropy_summary["mean_spike_entropy"],
+            "mean_shannon_entropy": summary["mean_shannon_entropy"],
+            "mean_spike_entropy": summary["mean_spike_entropy"],
         }
+
+        if active_method == "mgsw":
+            result["mgsw_diagnostics"] = {
+                "protected_red_ratio": summary["protected_red_ratio"],
+                "free_green_ratio": summary["free_green_ratio"],
+                "competitive_duel_ratio": summary["competitive_duel_ratio"],
+                "zero_intervention_ratio": summary["zero_intervention_ratio"],
+                "mean_applied_delta": summary["mean_applied_delta"],
+                "mean_active_delta": summary["mean_active_delta"],
+                "mean_boosted_tokens": summary["mean_boosted_tokens"],
+            }
 
         if compute_quality:
             qual = compute_response_perplexity(
