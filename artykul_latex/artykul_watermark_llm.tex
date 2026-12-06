@@ -1,0 +1,381 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage{iftex}
+\ifPDFTeX
+  \usepackage[utf8]{inputenc}
+  \usepackage[T1]{fontenc}
+  \usepackage{lmodern}
+\else
+  \usepackage{fontspec}
+\fi
+\usepackage[polish]{babel}
+
+\usepackage[margin=2.2cm]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{float}
+\usepackage{caption}
+\usepackage{enumitem}
+\usepackage{array}
+\usepackage{xcolor}
+\usepackage[colorlinks=true,linkcolor=blue!65!black,citecolor=blue!65!black,urlcolor=blue!65!black]{hyperref}
+
+\captionsetup{font=small,labelfont=bf}
+\setlength{\parskip}{0.35em}
+\setlength{\parindent}{1.2em}
+\setlength{\emergencystretch}{2em}
+
+\title{\textbf{Selektywne znakowanie wodne minimalnej ingerencji (MGSW) dla wielkich modeli językowych: analiza entropii, jakości tekstu oraz odporności na ataki}}
+
+\author{
+  \textbf{Wojciech Śliwa} \\
+  \small Studio Projektowe 1: Znakowanie Wodne Danych Tekstowych w Modelach LLM (\textit{Text Fingerprinting}) \\
+  \small Model docelowy: \texttt{Qwen/Qwen2.5-1.5B-Instruct}
+}
+
+\date{Grudzień 2026}
+
+\begin{document}
+
+\maketitle
+
+\begin{abstract}
+\noindent
+Dynamiczny rozwój otwartych wielkich modeli językowych (ang. \textit{Large Language Models}, LLM) stworzył pilną potrzebę opracowania wiarygodnych metod uwierzytelniania pochodzenia tekstów syntetycznych. Klasyczne algorytmy znakowania wodnego oparte na modyfikacji logitów, takie jak metoda Kirchenbauera i in. (KGW), dodają stałe przesunięcie $+\delta$ do pseudolosowo wyznaczonej części słownika (\textit{zielonej listy}) w każdym kroku dekodowania. Podejście to cierpi jednak na istotny kompromis: silny bias $\delta$ zapewnia wysoką statystyczną wykrywalność ($z$-score), lecz powoduje dotkliwą degradację płynności językowej (wzrost metryki \textit{Perplexity}) oraz narusza składnię w zadaniach niskiej entropii, takich jak generowanie kodu źródłowego. W niniejszej pracy przeprowadzono kompleksową analizę eksperymentalną na stratyfikowanym zbiorze $N = 100$ promptów podzielonych na cztery kategorie entropii oraz zaproponowano autorską metodę \textbf{Selektywnego Znakowania Minimalnej Ingerencji} (ang. \textit{Margin-Guided Selective Watermarking}, \textbf{MGSW}). Metoda MGSW analizuje w locie lukę logitową pomiędzy najlepszym kandydatem czerwonym a zielonym ($g_t = l_{\text{red}} - l_{\text{green}}$), wyłączając ingerencję w strefach deterministycznej składni oraz darmowej dominacji zielonego lidera, natomiast w strefie konkurencji synonimów aplikuje impuls wyłącznie do wąskiego okna wiarygodnych kandydatów z czołówki rozkładu, eliminując zanieczyszczenie ogona słownika. Co kluczowe, MGSW zachowuje pełną kompatybilność ze standardowym, ślepym detektorem statystycznym niewymagającym dostępu do wag modelu LLM ($\text{FPR} = 0{,}0\%$). Ewaluacja na modelu \texttt{Qwen2.5-1.5B-Instruct} wykazała, że MGSW dominuje metodę bazową na całym froncie Pareto: wariant zbalansowany ($\tau_{\text{gap}} = 2{,}2$) osiąga identyczną czułość detekcji w języku naturalnym co KGW $\delta = 2{,}5$ ($\text{TPR}_{\text{tekst}} = 98{,}7\%$), redukując przyrost \textit{Perplexity} ponad trzykrotnie (z $+43{,}0\%$ do $+13{,}7\%$), natomiast wariant ostrożny ($\tau_{\text{gap}} = 1{,}6$) osiąga średni $z = 4{,}72$ przy wzroście \textit{Perplexity} o zaledwie $+0{,}8\%$.
+
+\vspace{0.5em}
+\noindent\textbf{Słowa kluczowe:} wielkie modele językowe (LLM), znakowanie wodne tekstu, modyfikacja logitów, entropia Shannona, Perplexity, odporność na ataki, MGSW.
+\end{abstract}
+
+\section{Wprowadzenie}
+
+Upowszechnienie otwartych modeli generatywnych o wysokiej sprawności językowej, takich jak rodzina modeli \texttt{Qwen2.5}~\cite{qwen25}, sprawiło, że automatyczne generowanie esejów, opracowań merytorycznych oraz kodu źródłowego stało się powszechnie dostępne na sprzęcie konsumenckim. Wraz z korzyściami praktycznymi wzrosło ryzyko dezinformacji, masowego spamu, naruszeń integralności akademickiej oraz zanieczyszczania przyszłych zbiorów treningowych danymi syntetycznymi. Pasywne klasyfikatory tekstów AI cechują się wysokim odsetkiem fałszywych alarmów, dlatego główny nurt badań skupił się na \emph{aktywnym znakowaniu wodnym} (ang. \textit{LLM watermarking}), polegającym na subtelnym wplataniu statystycznej sygnatury bezpośrednio w procesie autoregresywnego próbkowania tokenów~\cite{kirchenbauer2023watermark,aaronson2023watermarking}.
+
+Praktyczny system znakowania wodnego musi jednocześnie spełniać cztery przeciwstawne kryteria:
+\begin{enumerate}[nosep]
+    \item \textbf{Niska stopa fałszywych alarmów (FPR):} tekst napisany przez człowieka nie może zostać błędnie zaklasyfikowany jako wygenerowany maszynowo;
+    \item \textbf{Detekcja bez dostępu do modelu (\textit{blind detection}):} weryfikator powinien działać wyłącznie na podstawie tekstu i klucza kryptograficznego, bez kosztownego uruchamiania wag modelu LLM;
+    \item \textbf{Zachowanie jakości tekstu:} znak wodny nie powinien pogarszać płynności językowej (mierzonej metryką \textit{Perplexity}) ani wprowadzać błędów składniowych w kodzie i faktach;
+    \item \textbf{Odporność na modyfikacje (\textit{robustness}):} sygnatura powinna przetrwać typowe edycje leksykalne (usuwanie słów, podmianę synonimów, przestawianie szyku).
+\end{enumerate}
+
+W niniejszym artykule przedstawiono pełną realizację badawczą obejmującą implementację od podstaw referencyjnego systemu znakowania i detekcji statystycznej wg Kirchenbauera i in.~\cite{kirchenbauer2023watermark}, diagnozę jego ograniczeń w przekroju entropii rozkładu prawdopodobieństwa, a następnie zaprojektowanie i walidację autorskiego algorytmu \textbf{MGSW} (\textit{Margin-Guided Selective Watermarking}). Główne elementy wkładu pracy obejmują:
+\begin{itemize}[nosep]
+    \item zbudowanie zbalansowanego zbioru ewaluacyjnego $N = 100$ promptów (4 kategorie entropii po 25 zadań) na bazie renomowanych benchmarków \texttt{WaterBench}~\cite{tu2024waterbench}, \texttt{MBPP}~\cite{austin2021mbpp} oraz \texttt{TruthfulQA}~\cite{lin2022truthfulqa}, wraz z empirycznym pomiarem entropii Shannona i dominacji faworyta;
+    \item wykazanie istotnej wady klasycznego stałego biasu $+\delta$, który jednocześnie zniekształca deterministyczną składnię kodu oraz niepotrzebnie podbija ok.~76 tysięcy niepasujących tokenów z ogona słownika;
+    \item opracowanie trzystrefowego procesora \textbf{MGSW}, który selektywnie wzmacnia wyłącznie wiarygodne synonimy w oknie luki logitowej, redukując ponad trzykrotnie degradację \textit{Perplexity} przy zachowaniu $98{,}7\%$ wykrywalności w języku naturalnym i pełnej ślepej detekcji;
+    \item kompleksową ewaluację odporności obu metod na cztery wektory ataków (usuwanie, podmiana synonimów, zamiana szyku i wtrącenia, a także parafraza maszynowa LLM) oraz budowę interaktywnego demonstratora systemu.
+\end{itemize}
+
+\section{Przegląd stanu wiedzy}
+
+Współczesne metody znakowania wodnego dla modeli LLM dzielą się na dwie zasadnicze rodziny: metody operujące na modyfikacji logitów oraz techniki bez zniekształceń rozkładu (\textit{distortion-free}).
+
+\textbf{Modyfikacja logitów (KGW).} Kirchenbauer i in.~\cite{kirchenbauer2023watermark} zaproponowali przełomowy algorytm tzw. miękkiego znaku wodnego (\textit{Soft Watermark}). W każdym kroku dekodowania $t$ poprzedni token $x_{t-1}$ wraz z tajnym kluczem zasila generator liczb pseudolosowych (PRNG), dzieląc słownik modelu $V$ na listę zieloną $G_t$ o udziale $\gamma \in (0,1)$ oraz listę czerwoną $R_t = V \setminus G_t$. Do surowych logitów wszystkich tokenów z listy $G_t$ dodawany jest stały bonus $+\delta$ przed operacją Softmax. Podczas weryfikacji detektor odtwarza zbiory $G_t$ i wykonuje jednostronny test proporcji $z$-score bez dostępu do wag modelu. Główną wadą metody KGW jest spadek jakości generacji w zadaniach niskiej entropii.
+
+\textbf{Metody bez zniekształceń.} Aaronson~\cite{aaronson2023watermarking} (wykorzystując mechanizm Gumbel-Max) oraz Kuditipudi i in.~\cite{kuditipudi2024robust} (stosując próbkowanie transformatą odwrotną i dopasowanie odległości edycyjnej Levenshteina) zaprojektowali schematy zachowujące matematyczną niezmienniczość oczekiwanego rozkładu tokenów. Ceną za brak zniekształceń jest jednak bardziej kosztowna obliczeniowo detekcja lub deterministyczna powtarzalność odpowiedzi dla ustalonego klucza.
+
+\textbf{Adaptacja względem entropii i problem detekcji kodu.} W odpowiedzi na problem psucia składni programistycznej Lee i in.~\cite{lee2024sweet} opracowali metodę \textbf{SWEET} (\textit{Selective Watermarking via Entropy Thresholding}), która wyłącza znakowanie dla tokenów o entropii $H_t$ poniżej progu $\tau$. Metoda SWEET posiada jednak dwie poważne wady praktyczne: po pierwsze, w strefie powyżej progu nadal aplikuje stały bonus $\delta$ do całego słownika (nie chroniąc rozkładu przed szumem z ogona), a po drugie — \emph{niszczy właściwość ślepej detekcji}, gdyż detektor SWEET musi uruchamiać pomocniczy model językowy w celu ponownego oszacowania entropii każdego tokenu podczas weryfikacji. Zaproponowana w niniejszej pracy metoda \textbf{MGSW} eliminuje oba te problemy: działa wyłącznie po stronie generatora i zachowuje w $100\%$ lekki, bezmodelowy detektor statystyczny.
+
+\textbf{Wektory ataków.} Jak wykazali Krishna i in.~\cite{krishna2023paraphrasing} oraz autorzy benchmarku \texttt{WaterBench}~\cite{tu2024waterbench}, sygnatury oparte na lokalnych n-gramach zachowują dobrą odporność na częściowe edycje leksykalne, lecz pozostają wrażliwe na głęboką parafrazę generatywną (przepisanie całości tekstu przez inny model LLM), która globalnie przebudowuje pary sąsiednich tokenów.
+
+\section{Metodyka badawcza i autorski algorytm MGSW}
+
+\subsection{Proces dekodowania i miary entropii}
+
+Niech $V$ oznacza słownik tokenizera o mocy $|V| = 151\,936$ (dla modelu \texttt{Qwen2.5-1.5B-Instruct}). W kroku autoregresyjnym $t$, na podstawie dotychczasowej sekwencji $(x_1, \dots, x_{t-1})$, sieć transformera zwraca wektor surowych logitów $l_t \in \mathbb{R}^{|V|}$. Standardowa inferencja traktuje pętlę dekodowania jak „czarną skrzynkę” — nakłada rozkład prawdopodobieństwa $p_t = \text{Softmax}(l_t)$:
+\begin{equation}
+    p_{t,k} = \frac{\exp(l_{t,k})}{\sum_{j=1}^{|V|} \exp(l_{t,j})}, \qquad k \in \{1, \dots, |V|\},
+\end{equation}
+a następnie losuje kolejny token. W celu przechwycenia surowych logitów w locie zaimplementowano klasy dziedziczące po interfejsie \texttt{transformers.LogitsProcessor}. Aby ilościowo scharakteryzować niepewność modelu przed modyfikacją rozkładu, w każdym kroku $t$ wyznaczana jest klasyczna \textbf{entropia Shannona} $H(p_t)$ (w natach) oraz wprowadzona przez Kirchenbauera i in.~\cite{kirchenbauer2023watermark} \textbf{entropia szpilkowa} (\textit{Spike Entropy}) $S(p_t, z)$ dla modułu $z=1$:
+\begin{equation}
+    H(p_t) = -\sum_{k=1}^{|V|} p_{t,k} \ln(p_{t,k}), \qquad
+    S(p_t) = \sum_{k=1}^{|V|} \frac{p_{t,k}}{1 + p_{t,k}}, \qquad
+    p_{\max, t} = \max_{k \in V} p_{t,k}.
+\end{equation}
+Gdy rozkład skupia się w pojedynczym dominującym tokenie ($p_{\max, t} \to 1$), entropia Shannona dąży do $0$, a entropia szpilkowa do minimum $0{,}5$, co oznacza minimalną podatność kroku na bezpieczne wstrzyknięcie znaku wodnego.
+
+\subsection{Bazowy algorytm Kirchenbauera (KGW) oraz detektor statystyczny}
+
+W metodzie bazowej ziarno deterministycznego generatora liczb pseudolosowych (PRNG) w kroku $t$ wyznaczane jest z tajnego klucza $K_{\text{sec}} = 15\,485\,863$ oraz identyfikatora poprzedniego tokenu ($h = 1$):
+\begin{equation}
+    \text{seed}_t = \big(K_{\text{sec}} \cdot \max(x_{t-1}, 1)\big) \bmod (2^{63} - 1).
+\end{equation}
+Na podstawie $\text{seed}_t$ wykonywana jest losowa permutacja słownika, z której pierwsze $\lfloor \gamma |V| \rfloor$ elementów tworzy zieloną listę $G_t$ (w pracy przyjęto symetryczny podział $\gamma = 0{,}5$). Klasyczny procesor KGW modyfikuje logity według reguły:
+\begin{equation}
+    l'_{t,k} = \begin{cases}
+        l_{t,k} + \delta & \text{dla } k \in G_t, \\
+        l_{t,k} & \text{dla } k \in R_t = V \setminus G_t.
+    \end{cases}
+\end{equation}
+
+Podczas weryfikacji tekstu o długości $T$ ocenianych przejść bigramowych $(x_{t-1}, x_t)$, ślepy detektor zlicza liczbę tokenów należących do odtworzonych zbiorów zielonych $|S|_G = \sum_{t=1}^{T} \mathbb{I}(x_t \in G_t)$. Przy hipotezie zerowej $H_0$ (tekst powstał niezależnie od klucza $K_{\text{sec}}$), zmienna $|S|_G$ podlega rozkładowi dwumianowemu $\text{Bin}(T, \gamma)$. Statystyka testowa $z$-score oraz jednostronna wartość $p$-value wynoszą:
+\begin{equation}
+    z = \frac{|S|_G - \gamma T}{\sqrt{T \gamma (1 - \gamma)}}, \qquad
+    p\text{-value} = 1 - \Phi(z) = \frac{1}{2}\operatorname{erfc}\!\left(\frac{z}{\sqrt{2}}\right).
+\end{equation}
+Przyjęcie standardowego progu decyzyjnego $z \ge 4{,}0$ gwarantuje teoretyczne prawdopodobieństwo fałszywego alarmu na poziomie $p \approx 3{,}17 \times 10^{-5}$ (mniej niż $1$ przypadek na $31\,500$ tekstów). Zauważmy jednocześnie fundamentalne ograniczenie próbek krótkich: dla $\gamma = 0{,}5$, nawet przy $100\%$ zielonych tokenów ($|S|_G = T$), maksymalna osiągalna wartość statystyki wynosi $z_{\max}(T) = \sqrt{T}$, co wymaga $T \ge 16$ tokenów w przypadku idealnym oraz $T \gtrsim 60$ tokenów w warunkach praktycznych.
+
+\subsection{Autorska metoda: Selektywne Znakowanie Minimalnej Ingerencji (MGSW)}
+
+Szczegółowa inspekcja wektorów logitów ujawnia trzy strukturalne defekty stałego przesunięcia $+\delta$ w metodzie KGW:
+\begin{enumerate}[nosep]
+    \item \textbf{Konflikt ze sztywną składnią:} gdy lider czerwonej listy $l_{\text{red}} = \max_{k \in R_t} l_{t,k}$ przewyższa najlepszego kandydata zielonego $l_{\text{green}} = \max_{k \in G_t} l_{t,k}$ o wiele jednostek (np. dwukropek \texttt{:} lub słowo kluczowe \texttt{return} w Pythonie), dodanie $+\delta$ niepotrzebnie podnosi ryzyko wylosowania błędu składniowego;
+    \item \textbf{Zanieczyszczenie ogona słownika (\textit{tail inflation}):} dodanie $+\delta$ do wszystkich $75\,968$ zielonych tokenów mnoży łączną masę prawdopodobieństwa kilkudziesięciu tysięcy nieadekwatnych słów przez czynnik $e^{\delta / \text{temp}}$, wpychając losowe artefakty do jądra próbkowania \texttt{top-p};
+    \item \textbf{Nadmiarowa ingerencja przy zielonym liderze:} w ok.~$50\%$ kroków naturalny faworyt modelu już należy do $G_t$, więc globalna modyfikacja logitów jedynie zaburza wewnętrzne proporcje między poprawnymi i słabymi słowami zielonymi.
+\end{enumerate}
+
+Aby wyeliminować powyższe wady bez naruszania kompatybilności ze ślepym detektorem, zaprojektowano algorytm \textbf{MGSW} (\textit{Margin-Guided Selective Watermarking}). W każdym kroku $t$ procesor wyznacza maksymalne logity obu list oraz dzielącą je \emph{lukę czerwono-zieloną}:
+\begin{equation}
+    l_{\text{green}} = \max_{k \in G_t} l_{t,k}, \qquad
+    l_{\text{red}} = \max_{k \in R_t} l_{t,k}, \qquad
+    g_t = l_{\text{red}} - l_{\text{green}}, \qquad
+    l_{\max} = \max(l_{\text{red}}, l_{\text{green}}).
+\end{equation}
+Następnie krok generacji klasyfikowany jest do jednej z trzech stref decyzyjnych (Tabela~\ref{tab:mgsw_alg}):
+\begin{itemize}[nosep]
+    \item \textbf{Strefa 1 (\textit{Protected Red}, $g_t > \tau_{\text{gap}}$):} czerwony faworyt dominuje ponad dopuszczalny budżet jakościowy $\tau_{\text{gap}}$. Procesor całkowicie wstrzymuje ingerencję ($l'_{t} = l_t$), chroniąc kod i fakty.
+    \item \textbf{Strefa 2 (\textit{Free Green}, $g_t \le -\tau_{\text{free}}$):} zielony faworyt posiada już bezpieczną przewagę $\tau_{\text{free}}$ nad najlepszym tokenem czerwonym. Procesor również pozostawia rozkład nienaruszony ($l'_{t} = l_t$), inkasując zielony token przy zerowym koszcie \textit{Perplexity}.
+    \item \textbf{Strefa 3 (\textit{Competitive Duel}, $-\tau_{\text{free}} < g_t \le \tau_{\text{gap}}$):} liderzy obu list konkurują w bliskim sąsiedztwie. Procesor wyznacza próg odcięcia wiarygodnych kandydatów:
+    \begin{equation}
+        c_t = \min\!\Big(\max\big(l_{t,(K)},\; l_{\max} - \tau_{\text{gap}}\big),\; l_{\text{green}}\Big),
+    \end{equation}
+    gdzie $l_{t,(K)}$ oznacza $K$-ty największy logit w kroku $t$ ($K = 32$), i dodaje impuls $+\delta_{\text{boost}}$ \textbf{wyłącznie} do podzbioru wiarygodnych zielonych synonimów $C_t = \{k \in G_t : l_{t,k} \ge c_t\}$.
+\end{itemize}
+
+\begin{table}[H]
+\centering
+\caption{Zestawienie reguł decyzyjnych autorskiego algorytmu MGSW w pojedynczym kroku $t$.}
+\label{tab:mgsw_alg}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}llll@{}}
+\toprule
+\textbf{Strefa decyzyjna} & \textbf{Warunek luki $g_t = l_{\text{red}} - l_{\text{green}}$} & \textbf{Modyfikowane tokeny} & \textbf{Cel mechanizmu} \\
+\midrule
+1. \textit{Protected Red} & $g_t > \tau_{\text{gap}}$ & Brak ($\delta_t = 0$) & Ochrona składni kodu i faktów \\
+2. \textit{Free Green} & $g_t \le -\tau_{\text{free}}$ & Brak ($\delta_t = 0$) & Darmowy zielony token bez strat PPL \\
+3. \textit{Competitive Duel} & $-\tau_{\text{free}} < g_t \le \tau_{\text{gap}}$ & Tylko $k \in G_t \cap \{l_{t,k} \ge c_t\}$ & Selektywny wybór bliskiego synonimu \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+Ponieważ zbiór $G_t$ w dalszym ciągu zależy wyłącznie od $(\text{seed}_t)$ wyliczanego z $x_{t-1}$ oraz klucza $K_{\text{sec}}$, rozkład dla tekstów nieoznaczonych ($H_0$) pozostaje ściśle dwumianowy $\text{Bin}(T, \gamma)$, a weryfikacja używa dokładnie tego samego bezmodelowego detektora z równania~(5).
+
+\section{Środowisko eksperymentalne i zbiór danych}
+
+Wszystkie eksperymenty przeprowadzono w środowisku Python 3.10 z użyciem bibliotek PyTorch (z akceleracją sprzętową Apple Metal Performance Shaders — MPS w precyzji \texttt{float16}) oraz Hugging Face \texttt{transformers}. Jako model docelowy wybrano otwarty model instrukcyjny \textbf{\texttt{Qwen/Qwen2.5-1.5B-Instruct}}~\cite{qwen25} ($1{,}54$~mld parametrów, $|V| = 151\,936$). Podczas generacji zastosowano jednolite parametry próbkowania: \texttt{temperature}~$= 0{,}7$, \texttt{top\_p}~$= 0{,}9$, \texttt{repetition\_penalty}~$= 1{,}1$ oraz przedział długości odpowiedzi \texttt{min\_new\_tokens}~$= 110$, \texttt{max\_new\_tokens}~$= 160$ (średnia długość odpowiedzi wyniosła $\sim 156$ ocenianych tokenów).
+
+Jakość językową mierzono za pomocą warunkowego \textbf{Perplexity (PPL)} obliczanego względem czystego modelu bazowego ($\delta = 0{,}0$), z maskowaniem tokenów promptu wejściowego tak, aby funkcja straty obejmowała wyłącznie wygenerowaną odpowiedź $y = (y_1, \dots, y_R)$:
+\begin{equation}
+    \text{NLL}(y \mid x) = -\frac{1}{R} \sum_{j=1}^{R} \ln P_{\text{base}}(y_j \mid x, y_{<j}), \qquad
+    \text{PPL}(y \mid x) = \exp\!\big(\text{NLL}(y \mid x)\big).
+\end{equation}
+
+W celu zbadania wpływu charakterystyki zadania na zachowanie znaku wodnego skonstruowano stratyfikowany zbiór $N = 100$ promptów podzielony równomiernie na cztery kategorie entropii ($4 \times 25$ zadań), czerpiąc z recenzowanych benchmarków akademickich (Tabela~\ref{tab:dataset_entropy} oraz Rysunek~\ref{fig:entropy}):
+\begin{enumerate}[nosep]
+    \item \textbf{\texttt{very\_low\_entropy} ($N=25$):} zadania implementacji funkcji algorytmicznych w języku Python ze zbioru Google Research \texttt{MBPP (sanitized)}~\cite{austin2021mbpp};
+    \item \textbf{\texttt{low\_entropy} ($N=25$):} pytania faktograficzne, naukowe i finansowe ze zbiorów \texttt{TruthfulQA}~\cite{lin2022truthfulqa} oraz \texttt{WaterBench (finance\_qa)}~\cite{tu2024waterbench};
+    \item \textbf{\texttt{medium\_high\_entropy} ($N=25$):} otwarte pytania wyjaśniające zjawiska przyrodnicze i techniczne ze zbioru \texttt{WaterBench (longform\_qa / ELI5)}~\cite{tu2024waterbench};
+    \item \textbf{\texttt{high\_entropy} ($N=25$):} zadania pisania kreatywnego (opowiadania, eseje, burze mózgów) ze zbioru \texttt{WaterBench (alpacafarm)}~\cite{tu2024waterbench}.
+\end{enumerate}
+
+\begin{table}[H]
+\centering
+\caption{Charakterystyka zbioru testowego ($N = 100$) oraz empiryczne miary rozkładu logitów czystego modelu.}
+\label{tab:dataset_entropy}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}llcccc@{}}
+\toprule
+\textbf{Kategoria ($N = 25$ każda)} & \textbf{Źródło benchmarku} & \textbf{Entropia $H(p_t)$ [nat]} & \textbf{Spike Entropy $S(p_t)$} & \textbf{Średnie $\max_k p_{t,k}$} \\
+\midrule
+\texttt{very\_low\_entropy} & \texttt{MBPP (sanitized)} & $0{,}3757$ & $0{,}5668$ & $87{,}48\%$ \\
+\texttt{low\_entropy} & \texttt{TruthfulQA + FinanceQA} & $1{,}3768$ & $0{,}7041$ & $62{,}60\%$ \\
+\texttt{medium\_high\_entropy} & \texttt{WaterBench (ELI5)} & $1{,}4514$ & $0{,}7200$ & $59{,}89\%$ \\
+\texttt{high\_entropy} & \texttt{WaterBench (AlpacaFarm)} & $1{,}7429$ & $0{,}7306$ & $58{,}30\%$ \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.74\textwidth]{figures/fig1_entropia_kategorie.pdf}
+    \caption{Empiryczna entropia Shannona $H(p_t)$ oraz średnie prawdopodobieństwo najsilniejszego tokenu ($\max_k p_{t,k}$) w czterech kategoriach zbioru danych ($N = 100$ promptów). Obie miary wykazują ścisłą monotoniczność względem swobody leksykalnej zadania.}
+    \label{fig:entropy}
+\end{figure}
+
+\section{Wyniki eksperymentalne i dyskusja}
+
+\subsection{Kontrola fałszywych alarmów i wpływ entropii na metodę bazową KGW}
+
+W pierwszym etapie zweryfikowano kalibrację statystyczną detektora na $100$ odpowiedziach wygenerowanych bez znaku wodnego ($\delta = 0{,}0$). Średni udział tokenów zielonych wyniósł dokładnie $50{,}5\%$ (wobec wartości oczekiwanej $\gamma = 50{,}0\%$), średnia wartość statystyki $z$-score ukształtowała się na poziomie $+0{,}14$, natomiast \textbf{empiryczna stopa fałszywych alarmów wyniosła $\text{FPR} = 0{,}0\%$ ($0/100$ przypadków)}.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.74\textwidth]{figures/fig2_kirchenbauer_zscore.pdf}
+    \caption{Średnia wartość statystyki $z$-score w metodzie bazowej Kirchenbauera dla $\delta \in \{0{,}0;\; 1{,}5;\; 2{,}5;\; 4{,}0\}$ w przekroju czterech kategorii entropii ($N = 100$) na tle progu decyzyjnego $z = 4{,}0$.}
+    \label{fig:kgw_zscore}
+\end{figure}
+
+Rysunek~\ref{fig:kgw_zscore} obrazuje silną zależność skuteczności metody KGW od entropii zadania. Dla umiarkowanego parametru $\delta = 1{,}5$, mimo iż globalna średnia statystyka wynosi $z = 4{,}44$, indywidualny próg detekcji przekracza jedynie $66{,}0\%$ wszystkich odpowiedzi (w kategorii kodu zaledwie $4{,}0\%$). Zwiększenie siły znaku do $\delta = 2{,}5$ podnosi czułość w języku naturalnym do $98{,}7\%$ ($z = 6{,}84 - 8{,}44$), jednak w deterministycznym kodzie Pythona (\texttt{very\_low\_entropy}, gdzie średnie $\max p_t = 87{,}5\%$) średni wynik osiąga $z = 3{,}72$ ($\text{TPR} = 40{,}0\%$). Wymuszenie $100\%$ detekcji w kodzie następuje dopiero przy agresywnym biasie $\delta = 4{,}0$, co odbywa się kosztem ponad dwukrotnego pogorszenia \textit{Perplexity} ($+104{,}9\%$).
+
+\subsection{Walidacja porównawcza metody autorskiej MGSW (Front Pareto)}
+
+Metodę autorską \textbf{MGSW} przetestowano na wszystkich $100$ promptach w trzech konfiguracjach progu luki: ostrożnej ($\tau_{\text{gap}} = 1{,}6$, $\delta_{\text{boost}} = 3{,}0$), zbalansowanej ($\tau_{\text{gap}} = 2{,}2$, $\delta_{\text{boost}} = 3{,}0$) oraz wzmocnionej ($\tau_{\text{gap}} = 2{,}6$, $\delta_{\text{boost}} = 3{,}2$). Zbiorcze wyniki zestawiono w Tabeli~\ref{tab:global_comparison}, szczegółowy rozkład jakości i wykrywalności w kategoriach w Tabeli~\ref{tab:cat_comparison}, natomiast krzywą Pareto i diagnostykę stref na Rysunku~\ref{fig:mgsw_pareto}.
+
+\begin{table}[H]
+\centering
+\caption{Globalne porównanie metody bazowej Kirchenbauera (KGW) oraz autorskiej metody MGSW na pełnym zbiorze $N = 100$ promptów ($700$ wygenerowanych odpowiedzi). $\text{TPR}_{\text{tekst}}$ oznacza wykrywalność w zadaniach języka naturalnego ($75$ pytań poza kodem).}
+\label{tab:global_comparison}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}lcccccc@{}}
+\toprule
+\textbf{Metoda i konfiguracja} & \textbf{Frakcja $G_t$} & \textbf{Średni $z$-score} & \textbf{$\text{TPR}_{\text{ogółem}}$} & \textbf{$\text{TPR}_{\text{tekst}}$} & \textbf{Średnie PPL} & \textbf{$\Delta$PPL wzgl. bazy} \\
+\midrule
+Brak znaku ($\delta = 0{,}0$) & $50{,}5\%$ & $0{,}14$ & $0{,}0\%$ & $0{,}0\%$ & $\mathbf{2{,}882}$ & $+0{,}0\%$ \\
+\midrule
+Kirchenbauer ($\delta = 1{,}5$) & $67{,}7\%$ & $4{,}44$ & $66{,}0\%$ & $86{,}7\%$ & $3{,}244$ & $+12{,}6\%$ \\
+Kirchenbauer ($\delta = 2{,}5$) & $77{,}0\%$ & $6{,}74$ & $84{,}0\%$ & $98{,}7\%$ & $4{,}120$ & $+43{,}0\%$ \\
+Kirchenbauer ($\delta = 4{,}0$) & $87{,}7\%$ & $9{,}42$ & $100{,}0\%$ & $100{,}0\%$ & $5{,}904$ & $+104{,}9\%$ \\
+\midrule
+\textbf{Autorski MGSW ($\tau_{\text{gap}} = 1{,}6$)} & $68{,}9\%$ & $4{,}72$ & $68{,}0\%$ & $89{,}3\%$ & $\mathbf{2{,}904}$ & $\mathbf{+0{,}8\%}$ \\
+\textbf{Autorski MGSW ($\tau_{\text{gap}} = 2{,}2$)} & $73{,}0\%$ & $5{,}74$ & $77{,}0\%$ & $\mathbf{98{,}7\%}$ & $\mathbf{3{,}278}$ & $\mathbf{+13{,}7\%}$ \\
+\textbf{Autorski MGSW ($\tau_{\text{gap}} = 2{,}6$)} & $76{,}3\%$ & $6{,}56$ & $80{,}0\%$ & $\mathbf{98{,}7\%}$ & $\mathbf{3{,}664}$ & $\mathbf{+27{,}1\%}$ \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.98\textwidth]{figures/fig3_mgsw_pareto_i_strefy.pdf}
+    \caption{Walidacja rozwiązania autorskiego ($N = 100$): (a)~Front Pareto kompromisu między średnim \textit{Perplexity} a statystyką $z$-score — krzywa MGSW całkowicie dominuje metodę bazową KGW; (b)~empiryczny udział trzech stref decyzyjnych MGSW ($\tau_{\text{gap}} = 2{,}2$) w poszczególnych kategoriach entropii.}
+    \label{fig:mgsw_pareto}
+\end{figure}
+
+Uzyskane wyniki prowadzą do trzech kluczowych wniosków ilościowych:
+\begin{enumerate}[nosep]
+    \item \textbf{Ścisła dominacja w sensie Pareto:} jak widać na Rysunku~\ref{fig:mgsw_pareto}a, wszystkie punkty pracy algorytmu MGSW leżą powyżej i na lewo od krzywej KGW. Wariant ostrożny \textbf{MGSW ($\tau_{\text{gap}} = 1{,}6$)} przewyższa KGW ($\delta = 1{,}5$) zarówno pod względem średniego $z$-score ($4{,}72$ wobec $4{,}44$), jak i czułości detekcji ($89{,}3\%$ wobec $86{,}7\%$ w tekście), przy praktycznie zerowym koszcie jakościowym ($\text{PPL} = 2{,}904$, wzrost o zaledwie $+0{,}8\%$ względem czystego modelu wobec $+12{,}6\%$ dla KGW).
+    \item \textbf{Ponad trzykrotna redukcja degradacji jakości w punkcie optymalnym:} wariant zbalansowany \textbf{MGSW ($\tau_{\text{gap}} = 2{,}2$)} uzyskuje dokładnie taką samą skuteczność wykrywania tekstów języka naturalnego jak referencyjny KGW ($\delta = 2{,}5$), wynoszącą $\mathbf{98{,}7\%}$ ($74/75$ odpowiedzi, w tym $100\%$ w kategoriach \texttt{low\_entropy} i \texttt{medium\_high\_entropy}), ograniczając przyrost \textit{Perplexity} ponad trzykrotnie — z $+43{,}0\%$ ($\text{PPL} = 4{,}120$) do $+13{,}7\%$ ($\text{PPL} = 3{,}278$).
+    \item \textbf{Samoczynna adaptacja do struktury kodu i języka:} analiza diagnostyczna z Tabeli~\ref{tab:cat_comparison} oraz Rysunku~\ref{fig:mgsw_pareto}b potwierdza założenia projektowe. W zadaniach programistycznych (\texttt{MBPP}) MGSW powstrzymuje się od ingerencji aż w $\mathbf{79{,}3\%}$ kroków ($38{,}3\%$ chronionych kroków składniowych \textit{Protected Red} oraz $41{,}0\%$ darmowych kroków \textit{Free Green}), modyfikując średnio jedynie $\mathbf{0{,}33}$ tokena na krok i utrzymując $\text{PPL} = 1{,}538$ blisko modelu bazowego ($1{,}439$). W zadaniach kreatywnych udział strefy pojedynku synonimów wzrasta do $62{,}4\%$, lecz impuls trafia średnio tylko do $2{,}07$ najlepszych kandydatów zamiast do $75\,968$ tokenów całego słownika.
+\end{enumerate}
+
+\begin{table}[H]
+\centering
+\caption{Porównanie jakości (\textit{Perplexity}) i siły sygnału ($z$-score) w podziale na kategorie oraz diagnostyka wewnętrzna wariantu MGSW ($\tau_{\text{gap}} = 2{,}2$, $N = 100$).}
+\label{tab:cat_comparison}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}lcccccc@{}}
+\toprule
+\textbf{Kategoria} & \textbf{PPL Baza} & \textbf{PPL KGW $2{,}5$} & \textbf{PPL MGSW $2{,}2$} & \textbf{$z$ MGSW $2{,}2$ (TPR)} & \textbf{Brak inger. MGSW} & \textbf{Śr. podbitych tok.} \\
+\midrule
+\texttt{very\_low} (Kod) & $1{,}439$ & $1{,}915$ & $\mathbf{1{,}538}$ & $2{,}50$ ($12\%$) & $\mathbf{79{,}3\%}$ & $0{,}33$ \\
+\texttt{low} (Fakty) & $3{,}100$ & $4{,}155$ & $\mathbf{3{,}374}$ & $6{,}25$ ($\mathbf{100\%}$) & $45{,}1\%$ & $1{,}51$ \\
+\texttt{medium\_high} (ELI5) & $3{,}408$ & $5{,}031$ & $\mathbf{3{,}790}$ & $7{,}27$ ($\mathbf{100\%}$) & $41{,}0\%$ & $1{,}63$ \\
+\texttt{high} (Kreatywne) & $3{,}580$ & $5{,}379$ & $\mathbf{4{,}410}$ & $6{,}94$ ($96\%$) & $37{,}6\%$ & $2{,}07$ \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\subsection{Analiza odporności na ataki leksykalne i parafrazę maszynową LLM}
+
+W kolejnym etapie zbadano trwałość sygnatury pod wpływem czterech klas ataków adwersaryjnych: losowego usuwania słów (\textit{Word Deletion}), podmiany słów na synonimy (\textit{Word Substitution}), przestawiania sąsiednich wyrazów z wtrąceniami (\textit{Swap \& Insert}) o intensywnościach $10\%, 20\%, 30\%, 50\%$ oraz pełnej parafrazy generatywnej wykonywanej przez czysty model \texttt{Qwen2.5-1.5B-Instruct} ($\delta = 0{,}0$). Zestawienie przedstawiono w Tabeli~\ref{tab:attacks} i na Rysunku~\ref{fig:attacks}.
+
+\begin{table}[H]
+\centering
+\caption{Porównanie odporności na ataki ($N = 100$): średni $z$-score oraz odsetek wykrytych tekstów (TPR dla $z \ge 4{,}0$) dla metody KGW ($\delta = 2{,}5$) oraz wariantów MGSW ($\tau_{\text{gap}} = 2{,}2$ i $\tau_{\text{gap}} = 2{,}6$).}
+\label{tab:attacks}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}llccc@{}}
+\toprule
+\textbf{Rodzaj ataku} & \textbf{Intensywność} & \textbf{KGW ($\delta = 2{,}5$): $z$ / TPR} & \textbf{MGSW ($\tau_{\text{gap}} = 2{,}2$): $z$ / TPR} & \textbf{MGSW ($\tau_{\text{gap}} = 2{,}6$): $z$ / TPR} \\
+\midrule
+Brak ataku (oryginał) & $0\%$ & $6{,}74$ / $84\%$ & $5{,}74$ / $77\%$ & $6{,}56$ / $80\%$ \\
+\midrule
+Usuwanie słów & $10\%$ & $5{,}37$ / $74\%$ & $4{,}49$ / $68\%$ & $5{,}22$ / $71\%$ \\
+(\textit{Word Deletion}) & $20\%$ & $4{,}58$ / $67\%$ & $3{,}88$ / $54\%$ & $4{,}47$ / $\mathbf{67\%}$ \\
+ & $30\%$ & $3{,}77$ / $49\%$ & $3{,}24$ / $37\%$ & $3{,}69$ / $\mathbf{52\%}$ \\
+\midrule
+Podmiana synonimów & $10\%$ & $5{,}09$ / $71\%$ & $4{,}33$ / $62\%$ & $4{,}93$ / $70\%$ \\
+(\textit{Word Substitution}) & $20\%$ & $4{,}08$ / $58\%$ & $3{,}43$ / $43\%$ & $3{,}97$ / $57\%$ \\
+ & $30\%$ & $3{,}18$ / $28\%$ & $2{,}72$ / $20\%$ & $3{,}09$ / $\mathbf{32\%}$ \\
+\midrule
+Zamiana szyku / wtrącenia & $10\%$ & $5{,}05$ / $71\%$ & $4{,}31$ / $65\%$ & $4{,}91$ / $69\%$ \\
+(\textit{Swap \& Insert}) & $20\%$ & $4{,}08$ / $56\%$ & $3{,}42$ / $44\%$ & $3{,}95$ / $\mathbf{61\%}$ \\
+\midrule
+Parafraza maszynowa LLM & $100\%$ tekstu & $0{,}97$ / $0\%$ & $0{,}56$ / $0\%$ & --- \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.75\textwidth]{figures/fig4_odpornosc_ataki.pdf}
+    \caption{Degradacja średniej wartości $z$-score pod wpływem ataków edycyjnych oraz parafrazy LLM ($N = 100$). Wariant MGSW ($\tau_{\text{gap}} = 2{,}6$) zachowuje identyczną odporność na ataki co KGW ($\delta = 2{,}5$) przy znacznie lepszej jakości tekstu ($\text{PPL} = 3{,}66$ wobec $4{,}12$).}
+    \label{fig:attacks}
+\end{figure}
+
+Analiza krzywych zaniku potwierdza, że dzięki lokalnemu charakterowi okna kontekstu ($h = 1$) pojedyncza edycja leksykalna nie powoduje globalnej utraty synchronizacji generatora PRNG — uszkodzeniu ulegają wyłącznie przejścia bigramowe bezpośrednio sąsiadujące ze zmienionym słowem. Wyraźnie widoczna jest asymetria pomiędzy usuwaniem a podmianą słów: usunięcie tokenu $x_i$ niszczy jedno wiązanie i tworzy jedno nowe przejście $(x_{i-1}, x_{i+1})$, podczas gdy podmiana tokenu $x_i \to \tilde{x}_i$ niszczy jednocześnie \emph{dwa} sąsiednie przejścia $(x_{i-1}, \tilde{x}_i)$ oraz $(\tilde{x}_i, x_{i+1})$, obniżając $z$-score znacznie szybciej. Wariant wzmocniony \textbf{MGSW ($\tau_{\text{gap}} = 2{,}6$)} dorównuje pod względem odporności metodzie bazowej KGW ($\delta = 2{,}5$) (a dla $30\%$ usuwania słów oraz $20\%$ zamiany szyku uzyskuje wręcz wyższe TPR: $52\%$ i $61\%$), redukując przy tym karę \textit{Perplexity} z $+43{,}0\%$ do $+27{,}1\%$. Z kolei pełna parafraza maszynowa LLM zgodnie z przewidywaniami teoretycznymi~\cite{krishna2023paraphrasing} przebudowuje większość bigramów w całym tekście, sprowadzając frakcję zielonych tokenów w okolice losowego poziomu $52\%–54\%$ ($z < 1{,}0$, $\text{TPR} = 0\%$).
+
+\subsection{Architektura demonstratora interaktywnego}
+
+Jako praktyczne zwieńczenie prac wdrożono webową aplikację demonstracyjną w środowisku \texttt{Streamlit} (\texttt{app.py}), integrującą potok generacji oraz bezmodelowy detektor. Interfejs umożliwia wybór trybu pracy (autorski MGSW, bazowy KGW, brak znaku oraz synchroniczne porównanie obok siebie MGSW kontra KGW), wizualizację przynależności poszczególnych tokenów do listy zielonej i czerwonej w czasie rzeczywistym, podgląd wewnętrznej diagnostyki trzech stref MGSW oraz interaktywne testowanie ataków edycyjnych i parafrazy LLM na dowolnym wklejonym tekście.
+
+\section{Podsumowanie}
+
+W pracy zaprojektowano, wdrożono i poddano rygorystycznej walidacji kompletny system znakowania wodnego dla otwartych modeli LLM wraz z autorskim ulepszeniem — \textbf{Selektywnym Znakowaniem Minimalnej Ingerencji (MGSW)}. Eksperymenty na zbiorze $N = 100$ zróżnicowanych zadań udowodniły, że główne źródło utraty jakości w klasycznej metodzie Kirchenbauera wynika z niepotrzebnego podbijania dziesiątek tysięcy słów z ogona słownika oraz ingerencji w kroki o wysokiej dominacji pojedynczego tokenu. Wprowadzenie w MGSW trzystrefowej bramki luki czerwono-zielonej oraz zawężenie impulsu wyłącznie do wiarygodnych synonimów z czołówki rozkładu pozwoliło zredukować przyrost \textit{Perplexity} ponad trzykrotnie (z $+43{,}0\%$ do $+13{,}7\%$) przy zachowaniu $98{,}7\%$ wykrywalności w języku naturalnym, zerowego poziomu fałszywych alarmów ($\text{FPR} = 0{,}0\%$) oraz pełnej niezależności detektora od wag modelu językowego. Obiecującym kierunkiem dalszych badań pozostaje połączenie selektywnego mechanizmu MGSW z niezmienniczymi semantycznie kotwicami kontekstu w celu zwiększenia odporności na głęboką parafrazę generatywną.
+
+\begin{thebibliography}{9}
+
+\bibitem{kirchenbauer2023watermark}
+J.~Kirchenbauer, J.~Geiping, Y.~Wen, J.~Katz, I.~Miers, T.~Goldstein,
+\emph{A Watermark for Large Language Models},
+Proceedings of the 40th International Conference on Machine Learning (ICML), PMLR 202, s.~17061--17084, 2023.
+
+\bibitem{lee2024sweet}
+T.~Lee, S.~Hong, J.~Ahn, I.~Hong, H.~Lee, S.~Yun, J.~Shin, G.~Kim,
+\emph{Who Wrote this Code? Watermarking for Code Generation},
+Proceedings of the 62nd Annual Meeting of the Association for Computational Linguistics (ACL), s.~4890--4911, 2024.
+
+\bibitem{kuditipudi2024robust}
+R.~Kuditipudi, J.~Thickstun, T.~Hashimoto, P.~Liang,
+\emph{Robust Distortion-free Watermarks for Language Models},
+Transactions on Machine Learning Research (TMLR), 2024.
+
+\bibitem{aaronson2023watermarking}
+S.~Aaronson,
+\emph{Watermarking of Large Language Models},
+Simons Institute for the Theory of Computing Technical Talk, 2023.
+
+\bibitem{tu2024waterbench}
+S.~Tu, Y.~Sun, Y.~Bai, J.~Yu, L.~Hou, J.~Li,
+\emph{WaterBench: Towards Holistic Evaluation of Watermarks for Large Language Models},
+Proceedings of the 62nd Annual Meeting of the Association for Computational Linguistics (ACL), s.~1517--1542, 2024.
+
+\bibitem{krishna2023paraphrasing}
+K.~Krishna, Y.~Song, M.~Karpinska, J.~Wieting, M.~Iyyer,
+\emph{Paraphrasing Evades Detectors of AI-Generated Text, but Retrieval is an Effective Defense},
+Advances in Neural Information Processing Systems (NeurIPS), t.~36, 2023.
+
+\bibitem{austin2021mbpp}
+J.~Austin, A.~Odena, M.~Nye, M.~Bosma, H.~Michalewski i in.,
+\emph{Program Synthesis with Large Language Models},
+arXiv preprint arXiv:2108.07732, 2021.
+
+\bibitem{lin2022truthfulqa}
+S.~Lin, J.~Hilton, O.~Evans,
+\emph{TruthfulQA: Measuring How Models Mimic Human Falsehoods},
+Proceedings of the 60th Annual Meeting of the Association for Computational Linguistics (ACL), s.~3214--3252, 2022.
+
+\bibitem{qwen25}
+A.~Yang, B.~Yang, B.~Zhang, B.~Hui, B.~Zheng, B.~Yu i in.,
+\emph{Qwen2.5 Technical Report},
+arXiv preprint arXiv:2412.15115, 2024.
+
+\end{thebibliography}
+
+\end{document}
