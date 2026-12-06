@@ -1,0 +1,12 @@
+torch
+transformers
+accelerate
+pandas
+numpy
+scipy
+matplotlib
+tqdm
+requests
+streamlit
+jupyter
+ipykernel

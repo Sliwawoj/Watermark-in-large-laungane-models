@@ -30,11 +30,11 @@ def main():
     os.makedirs(out_dir, exist_ok=True)
 
     root_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-    df4 = pd.read_csv(os.path.join(root_dir, "analiza_entropii_krok4.csv"))
-    df_comb = pd.read_csv(os.path.join(root_dir, "eksperyment_krok12_porownanie_pelne.csv"))
-    df_mgsw = pd.read_csv(os.path.join(root_dir, "eksperyment_krok12_mgsw.csv"))
-    df_atk_k = pd.read_csv(os.path.join(root_dir, "eksperyment_krok9_ataki.csv"))
-    df_atk_m = pd.read_csv(os.path.join(root_dir, "eksperyment_krok12_ataki_mgsw.csv"))
+    df4 = pd.read_csv(os.path.join(root_dir, "results/analiza_entropii_krok4.csv"))
+    df_comb = pd.read_csv(os.path.join(root_dir, "results/eksperyment_krok12_porownanie_pelne.csv"))
+    df_mgsw = pd.read_csv(os.path.join(root_dir, "results/eksperyment_krok12_mgsw.csv"))
+    df_atk_k = pd.read_csv(os.path.join(root_dir, "results/eksperyment_krok9_ataki.csv"))
+    df_atk_m = pd.read_csv(os.path.join(root_dir, "results/eksperyment_krok12_ataki_mgsw.csv"))
 
     cats = ["very_low_entropy", "low_entropy", "medium_high_entropy", "high_entropy"]
     cat_labels = [

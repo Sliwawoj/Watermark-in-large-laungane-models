@@ -43,7 +43,7 @@ def generate_all_charts():
     # ---------------------------------------------------------
     # WYKRES 1: Krok 4 - Entropia empiryczna w 4 kategoriach (N=100)
     # ---------------------------------------------------------
-    df4 = pd.read_csv('analiza_entropii_krok4.csv')
+    df4 = pd.read_csv('results/analiza_entropii_krok4.csv')
     cats = ['very_low_entropy', 'low_entropy', 'medium_high_entropy', 'high_entropy']
     cat_labels = ['Very Low\n(Kod / MBPP)', 'Low\n(Fakty / QA)', 'Medium-High\n(ELI5 / Wyjaśnienia)', 'High\n(Kreatywne)']
     g4 = df4.groupby('category').mean(numeric_only=True).reindex(cats)
@@ -101,7 +101,7 @@ def generate_all_charts():
     # ---------------------------------------------------------
     # WYKRES 2A: Krok 5 - Frakcja zielonych tokenow vs delta i kategoria (N=100)
     # ---------------------------------------------------------
-    df78 = pd.read_csv('eksperyment_krok7_8_kompromis.csv')
+    df78 = pd.read_csv('results/eksperyment_krok7_8_kompromis.csv')
     p_g = df78.pivot_table(index='category', columns='delta', values='green_fraction', aggfunc='mean').reindex(cats) * 100.0
 
     fig, ax = plt.subplots(figsize=(5.4, 3.55), dpi=300)
@@ -261,7 +261,7 @@ def generate_all_charts():
     # ---------------------------------------------------------
     # WYKRES 4: Krok 9 - Odpornosc znaku wodnego na ataki (N=100, delta=2.5)
     # ---------------------------------------------------------
-    df9_all = pd.read_csv('eksperyment_krok9_ataki.csv')
+    df9_all = pd.read_csv('results/eksperyment_krok9_ataki.csv')
     df9 = df9_all[np.isclose(df9_all['delta'], 2.5)].copy()
     g9 = df9.groupby(['attack_type', 'attack_ratio']).agg(
         z_mean=('z_score', 'mean'),

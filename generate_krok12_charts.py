@@ -32,8 +32,8 @@ GREY = "#737373"
 def generate_krok12_charts():
     os.makedirs("charts", exist_ok=True)
 
-    df_comb = pd.read_csv("eksperyment_krok12_porownanie_pelne.csv")
-    df_mgsw = pd.read_csv("eksperyment_krok12_mgsw.csv")
+    df_comb = pd.read_csv("results/eksperyment_krok12_porownanie_pelne.csv")
+    df_mgsw = pd.read_csv("results/eksperyment_krok12_mgsw.csv")
 
     cats = ["very_low_entropy", "low_entropy", "medium_high_entropy", "high_entropy"]
     cat_labels = [

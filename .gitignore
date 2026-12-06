@@ -3,3 +3,11 @@ __pycache__/
 *.py[cod]
 .DS_Store
 .ipynb_checkpoints/
+
+# prezentacje trzymane poza repozytorium
+*.pptx
+
+# pliki pośrednie LaTeX
+artykul_latex/*.aux
+artykul_latex/*.log
+artykul_latex/*.out

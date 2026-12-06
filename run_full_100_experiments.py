@@ -34,10 +34,10 @@ def main():
     ).to(device)
     model.eval()
 
-    with open("dataset_prompts.json", "r", encoding="utf-8") as f:
+    with open("data/dataset_prompts.json", "r", encoding="utf-8") as f:
         dataset = json.load(f)
 
-    with open("wyniki_generacji.json", "r", encoding="utf-8") as f:
+    with open("data/wyniki_generacji.json", "r", encoding="utf-8") as f:
         base_generations = {row["id"]: row["response"] for row in json.load(f)}
 
     gamma = 0.5
@@ -162,14 +162,14 @@ def main():
     # Sortowanie po id i delta
     all_records.sort(key=lambda r: (r["id"], r["delta"]))
 
-    with open("eksperyment_krok7_8_kompromis.json", "w", encoding="utf-8") as f:
+    with open("results/eksperyment_krok7_8_kompromis.json", "w", encoding="utf-8") as f:
         json.dump(all_records, f, ensure_ascii=False, indent=2)
 
     df_all = pd.DataFrame(all_records)
     df_csv = df_all.drop(columns=["question", "response"]).copy()
     df_csv["response_preview"] = df_all["response"].str.slice(0, 150).str.replace("\n", " ")
-    df_csv.to_csv("eksperyment_krok5_bias.csv", index=False, encoding="utf-8")
-    df_csv.to_csv("eksperyment_krok7_8_kompromis.csv", index=False, encoding="utf-8")
+    df_csv.to_csv("results/eksperyment_krok5_bias.csv", index=False, encoding="utf-8")
+    df_csv.to_csv("results/eksperyment_krok7_8_kompromis.csv", index=False, encoding="utf-8")
 
     # === KROK 9: Ataki na wszystkich 100 pytaniach ===
     print("\n=== Krok 9: Testy ataków edycyjnych na 300 tekstach oraz parafrazy LLM na 100 tekstach (delta=2.5) ===")
@@ -292,8 +292,8 @@ def main():
             )
 
     df_k9 = pd.DataFrame(attack_rows)
-    df_k9.to_csv("eksperyment_krok9_ataki.csv", index=False, encoding="utf-8")
-    with open("eksperyment_krok9_ataki.json", "w", encoding="utf-8") as f:
+    df_k9.to_csv("results/eksperyment_krok9_ataki.csv", index=False, encoding="utf-8")
+    with open("results/eksperyment_krok9_ataki.json", "w", encoding="utf-8") as f:
         json.dump(attack_rows, f, ensure_ascii=False, indent=2)
 
     order = ["very_low_entropy", "low_entropy", "medium_high_entropy", "high_entropy"]

@@ -238,8 +238,8 @@ def main():
         }
         all_prompts[idx - 1] = ordered
 
-    json_path = "dataset_prompts.json"
-    csv_path = "dataset_prompts.csv"
+    json_path = "data/dataset_prompts.json"
+    csv_path = "data/dataset_prompts.csv"
 
     with open(json_path, "w", encoding="utf-8") as f:
         json.dump(all_prompts, f, ensure_ascii=False, indent=2)

@@ -41,10 +41,10 @@ def main():
     ).to(device)
     model.eval()
 
-    with open("dataset_prompts.json", "r", encoding="utf-8") as f:
+    with open("data/dataset_prompts.json", "r", encoding="utf-8") as f:
         dataset = json.load(f)
 
-    with open("eksperyment_krok7_8_kompromis.json", "r", encoding="utf-8") as f:
+    with open("results/eksperyment_krok7_8_kompromis.json", "r", encoding="utf-8") as f:
         base_k78 = json.load(f)
 
     gamma = 0.5
@@ -176,13 +176,13 @@ def main():
 
     mgsw_records.sort(key=lambda r: (r["method"], r["id"]))
 
-    with open("eksperyment_krok12_mgsw.json", "w", encoding="utf-8") as f:
+    with open("results/eksperyment_krok12_mgsw.json", "w", encoding="utf-8") as f:
         json.dump(mgsw_records, f, ensure_ascii=False, indent=2)
 
     df_mgsw = pd.DataFrame(mgsw_records)
     df_mgsw_csv = df_mgsw.drop(columns=["question", "response"]).copy()
     df_mgsw_csv["response_preview"] = df_mgsw["response"].str.slice(0, 150).str.replace("\n", " ")
-    df_mgsw_csv.to_csv("eksperyment_krok12_mgsw.csv", index=False, encoding="utf-8")
+    df_mgsw_csv.to_csv("results/eksperyment_krok12_mgsw.csv", index=False, encoding="utf-8")
 
     # Zbiorcza tabela porównawcza (Baseline + Kirchenbauer + MGSW = 700 wierszy)
     combined_rows = []
@@ -231,7 +231,7 @@ def main():
         )
 
     df_comb = pd.DataFrame(combined_rows)
-    df_comb.to_csv("eksperyment_krok12_porownanie_pelne.csv", index=False, encoding="utf-8")
+    df_comb.to_csv("results/eksperyment_krok12_porownanie_pelne.csv", index=False, encoding="utf-8")
 
     # === TESTY ATAKÓW DLA MGSW (100 pytań) ===
     print("\n=== Testy ataków leksykalnych na wszystkich 300 tekstach MGSW + Parafraza LLM dla MGSW_gap2.2 (N=100) ===")
@@ -350,8 +350,8 @@ def main():
             )
 
     df_atk = pd.DataFrame(attack_rows)
-    df_atk.to_csv("eksperyment_krok12_ataki_mgsw.csv", index=False, encoding="utf-8")
-    with open("eksperyment_krok12_ataki_mgsw.json", "w", encoding="utf-8") as f:
+    df_atk.to_csv("results/eksperyment_krok12_ataki_mgsw.csv", index=False, encoding="utf-8")
+    with open("results/eksperyment_krok12_ataki_mgsw.json", "w", encoding="utf-8") as f:
         json.dump(attack_rows, f, ensure_ascii=False, indent=2)
 
     # === PODSUMOWANIA DO KONSOLI ===
