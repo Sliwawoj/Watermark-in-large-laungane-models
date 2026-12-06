@@ -72,12 +72,41 @@ class MarginGuidedSelectiveWatermarkLogitsProcessor(KirchenbauerWatermarkLogitsP
         self.max_gap_threshold = float(max_gap_threshold)
         self.free_green_margin = float(free_green_margin)
         self.top_k_candidates = int(top_k_candidates)
+        self._batch_stats: list = []
+
+    def reset_batch_stats(self, batch_size: int) -> None:
+        """Inicjalizuje liczniki stref decyzyjnych osobno dla każdego elementu batcha."""
+        self._batch_stats = [
+            {"steps": 0, "protected_red": 0, "free_green": 0, "competitive_duel": 0, "boosted_sum": 0}
+            for _ in range(batch_size)
+        ]
+
+    def get_batch_item_diagnostics(self, batch_idx: int) -> Dict[str, float]:
+        """Zwraca diagnostykę stref MGSW dla wskazanego elementu batcha."""
+        if batch_idx >= len(self._batch_stats) or self._batch_stats[batch_idx]["steps"] == 0:
+            return {
+                "protected_red_ratio": 0.0,
+                "free_green_ratio": 0.0,
+                "competitive_duel_ratio": 0.0,
+                "zero_intervention_ratio": 0.0,
+                "mean_boosted_tokens": 0.0,
+            }
+        st = self._batch_stats[batch_idx]
+        n = st["steps"]
+        return {
+            "protected_red_ratio": round(st["protected_red"] / n, 4),
+            "free_green_ratio": round(st["free_green"] / n, 4),
+            "competitive_duel_ratio": round(st["competitive_duel"] / n, 4),
+            "zero_intervention_ratio": round((st["protected_red"] + st["free_green"]) / n, 4),
+            "mean_boosted_tokens": round(st["boosted_sum"] / n, 2),
+        }
 
     def _process_single_item(
         self,
         prev_token_id: int,
         row_scores: torch.FloatTensor,
         record_step: bool = False,
+        batch_idx: Optional[int] = None,
     ) -> torch.FloatTensor:
         """
         Przetwarza pojedynczy wektor logitów (1 element batcha) zgodnie z regułami MGSW.
@@ -129,6 +158,12 @@ class MarginGuidedSelectiveWatermarkLogitsProcessor(KirchenbauerWatermarkLogitsP
                     applied_delta = self.boost_delta
                     out_scores = row_scores.clone()
                     out_scores[candidate_mask] += applied_delta
+
+        if batch_idx is not None and batch_idx < len(self._batch_stats):
+            st = self._batch_stats[batch_idx]
+            st["steps"] += 1
+            st[zone] += 1
+            st["boosted_sum"] += num_boosted
 
         if record_step:
             row_2d = row_scores.unsqueeze(0)
@@ -184,6 +219,7 @@ class MarginGuidedSelectiveWatermarkLogitsProcessor(KirchenbauerWatermarkLogitsP
                     prev_token_id=prev_id,
                     row_scores=scores[b],
                     record_step=(self.record_stats and b == 0),
+                    batch_idx=b,
                 )
             return modified_scores
 
